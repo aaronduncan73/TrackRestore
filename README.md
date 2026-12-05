@@ -26,8 +26,7 @@ profession is learned or dropped.
 | `/tkr` or `/trackrestore` | lists this character's tracking spells, which are on, and what is remembered |
 | `/tkr now` | restore immediately |
 | `/tkr forget` | clear the memory |
-
-`DEBUG = true` at the top of `TrackRestore.lua` prints every remember and restore to chat.
+| `/tkr debug` | toggle chat messages for every remember, freeze and restore (saved per character) |
 
 ## Notes
 
@@ -35,6 +34,11 @@ profession is learned or dropped.
 - Recording is delayed a second and skipped while dead, because dying clears tracking and fires the
   same event the addon listens to — recording at that moment would wipe the memory it is about to
   need.
+- The memory is frozen from the moment you die (or someone starts resurrecting you) until the last
+  restore attempt. When another player resurrects you on the spot, the game can clear tracking just
+  *after* you are alive again; without the freeze that clear was recorded as your choice and the
+  restore found nothing to put back. A tracking change during that window is answered with another
+  restore instead.
 - Restoring is attempted at 0.5, 2 and 5 seconds after you are alive again, because the tracking
   list is not always populated the instant you get up.
 - Tracking is also restored after a loading screen, which can clear it too.

@@ -2,6 +2,6 @@
 ## Title: Track Restore
 ## Notes: Puts your minimap tracking back after you die
 ## Author: Aaron
-## Version: 1.0.0
+## Version: 1.0.1
 ## SavedVariablesPerCharacter: TrackRestoreDB
 TrackRestore.lua
