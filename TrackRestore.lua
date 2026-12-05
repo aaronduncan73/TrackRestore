@@ -16,7 +16,9 @@
 -- the tracking info, so it would need the spell names from GetSpellInfo(2383)
 -- (Find Herbs), 2580 (Find Minerals) and 1494 (Track Beasts) instead.
 
-local DEBUG  = false        -- true prints every remember and restore to chat
+local VERSION = C_AddOns and C_AddOns.GetAddOnMetadata
+    and C_AddOns.GetAddOnMetadata("TrackRestore", "Version")
+    or (GetAddOnMetadata and GetAddOnMetadata("TrackRestore", "Version")) or "?"
 local SETTLE = 1            -- seconds to wait before believing a tracking change
 local TRIES  = { 0.5, 2, 5 }  -- when to re-apply, after coming back alive
 
@@ -27,8 +29,11 @@ local function DB()
     return TrackRestoreDB
 end
 
+-- /tkr debug turns this on and off; it is saved per character.
 local function Debug(...)
-    if DEBUG then print("|cff00ff88TrackRestore|r", ...) end
+    if TrackRestoreDB and TrackRestoreDB.debug then
+        print("|cff00ff88TrackRestore|r", ...)
+    end
 end
 
 -- Every tracking type that comes from a spell, keyed by spell ID.
@@ -45,15 +50,28 @@ local function SpellTracking()
     return found
 end
 
--- Record what is switched on - but only while alive. Dying clears tracking and
--- fires the very same event, so recording at that moment would wipe the memory
--- we are about to need. The short delay exists because the clear can arrive a
--- moment before the player counts as dead.
+-- Between dying and the last restore attempt the memory is frozen. Nothing
+-- that happens to tracking in that window is something the player chose, and
+-- the clear does not always land while the player still counts as dead: when
+-- another player resurrects you on the spot, it can arrive just after you are
+-- back on your feet. Recording it then would overwrite the memory with
+-- "nothing" a moment before the restore went looking for it.
+local recovering = false
+
+-- Record what is switched on - but only while alive and not recovering. Dying
+-- clears tracking and fires the very same event, so recording at that moment
+-- would wipe the memory we are about to need. The short delay exists because
+-- the clear can arrive a moment before the player counts as dead.
 local pending
 local function Remember()
     pending = nil
     if UnitIsDeadOrGhost("player") then
+        recovering = true               -- also covers logging in as a corpse
         Debug("tracking changed while dead - ignored")
+        return
+    end
+    if recovering then
+        Debug("tracking changed while getting up - ignored")
         return
     end
     local on = {}
@@ -86,26 +104,61 @@ local function Restore()
     end
 end
 
+-- Several attempts because the tracking list is not always populated, or not
+-- yet cleared, the instant the player is back on their feet. The last attempt
+-- that finds the player alive ends the recovery, and from then on changes are
+-- the player's own again. PLAYER_ALIVE also fires when you release, while you
+-- are still a ghost, so every attempt re-checks.
+local attempt = 0
+local function RestoreSoon(event)
+    attempt = attempt + 1
+    local mine = attempt
+    Debug(event, "- restoring in", table.concat(TRIES, "s, ") .. "s")
+    for i, delay in ipairs(TRIES) do
+        C_Timer.After(delay, function()
+            if UnitIsDeadOrGhost("player") then return end
+            Restore()
+            if i == #TRIES and mine == attempt and recovering then
+                recovering = false
+                Debug("back on your feet - remembering changes again")
+                RememberSoon()
+            end
+        end)
+    end
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("MINIMAP_UPDATE_TRACKING")
+frame:RegisterEvent("PLAYER_DEAD")             -- freeze the memory
 frame:RegisterEvent("PLAYER_UNGHOST")          -- resurrected after releasing
 frame:RegisterEvent("PLAYER_ALIVE")            -- resurrected on the spot, or released
+frame:RegisterEvent("RESURRECT_REQUEST")       -- someone is casting a resurrection
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")   -- a loading screen can clear it too
 
 frame:SetScript("OnEvent", function(_, event)
-    if event == "MINIMAP_UPDATE_TRACKING" or event == "PLAYER_LOGIN" then
+    if event == "PLAYER_DEAD" or event == "RESURRECT_REQUEST" then
+        recovering = true
+        Debug(event, "- memory frozen")
+        return
+    end
+    if event == "PLAYER_LOGIN" then
+        if UnitIsDeadOrGhost("player") then recovering = true end
         RememberSoon()
         return
     end
-    -- PLAYER_ALIVE also fires when you release, while you are still a ghost, so
-    -- every attempt re-checks. Several attempts because the tracking list is not
-    -- always populated the instant the player is back on their feet.
-    for _, delay in ipairs(TRIES) do
-        C_Timer.After(delay, function()
-            if not UnitIsDeadOrGhost("player") then Restore() end
-        end)
+    if event == "MINIMAP_UPDATE_TRACKING" then
+        -- While getting up, a change to tracking is the game clearing it,
+        -- so put it back instead of remembering it.
+        -- This also ends the recovery if no "alive" event ever arrived.
+        if recovering and not UnitIsDeadOrGhost("player") then
+            RestoreSoon(event)
+        else
+            RememberSoon()
+        end
+        return
     end
+    RestoreSoon(event)
 end)
 
 SLASH_TRACKRESTORE1 = "/trackrestore"
@@ -119,13 +172,19 @@ SlashCmdList.TRACKRESTORE = function(msg)
         return
     end
 
+    if msg == "debug" then
+        DB().debug = not DB().debug or nil
+        print("|cff00ff88TrackRestore|r debug messages " .. (DB().debug and "on" or "off") .. ".")
+        return
+    end
+
     if msg == "forget" then
         DB().tracking = nil
         print("|cff00ff88TrackRestore|r forgot what was remembered.")
         return
     end
 
-    print("|cff00ff88TrackRestore|r - tracking types that come from a spell:")
+    print("|cff00ff88TrackRestore|r " .. VERSION .. " - tracking types that come from a spell:")
     local any = false
     for spellID, tracking in pairs(SpellTracking()) do
         any = true
@@ -139,5 +198,6 @@ SlashCmdList.TRACKRESTORE = function(msg)
     local wanted = DB().tracking
     print(("   remembered: %s"):format(
           wanted and #wanted > 0 and table.concat(wanted, ", ") or "nothing"))
-    print("   /tkr now = restore straight away, /tkr forget = clear the memory")
+    print("   /tkr now = restore straight away, /tkr forget = clear the memory,")
+    print("   /tkr debug = show what it does as it happens")
 end
